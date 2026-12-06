@@ -158,6 +158,18 @@ std::string getItemName(std::string game, int64_t id);
 std::string getLocationName(std::string game, int64_t id);
 void parseDataPkg(Json::Value new_datapkg);
 void parseDataPkg();
+
+static Json::Value getDataPackageRequest() {
+    constexpr Json::ArrayIndex max_games_per_request = 4;
+    Json::Value request;
+    request["cmd"] = "GetDataPackage";
+    request["games"] = Json::arrayValue;
+    for (const auto& game : datapkg_outdated_games) {
+        request["games"].append(game);
+        if (request["games"].size() == max_games_per_request) break;
+    }
+    return request;
+}
 AP_NetworkPlayer getPlayer(int team, int slot);
 void localSetServerData(Json::Value req);
 std::string messagePartsToPlainText(const std::vector<AP_MessagePart>& messageParts);
@@ -1063,11 +1075,7 @@ bool parse_response(std::string msg, std::string &request) {
                 }
             }
             if (!datapkg_outdated_games.empty()) {
-                Json::Value resync_datapkg;
-                resync_datapkg["cmd"] = "GetDataPackage";
-                resync_datapkg["games"] = Json::arrayValue;
-                resync_datapkg["games"].append(*datapkg_outdated_games.begin());
-                req_t.append(resync_datapkg);
+                req_t.append(getDataPackageRequest());
             } else {
                 parseDataPkg();
                 Json::Value sync;
@@ -1081,12 +1089,13 @@ bool parse_response(std::string msg, std::string &request) {
             request = writer.write(req_t);
             return true;
         } else if (cmd == "DataPackage") {
+            const auto remaining = datapkg_outdated_games.size();
             parseDataPkg(root[i]["data"]);
             Json::Value req_t;
             if (!datapkg_outdated_games.empty()) {
-                req_t[0]["cmd"] = "GetDataPackage";
-                req_t[0]["games"] = Json::arrayValue;
-                req_t[0]["games"].append(*datapkg_outdated_games.begin());
+                if (datapkg_outdated_games.size() == remaining)
+                    throw std::runtime_error("Server did not return the requested game data packages");
+                req_t.append(getDataPackageRequest());
             } else {
                 req_t[0]["cmd"] = "Sync";
             }
@@ -1370,9 +1379,9 @@ void parseDataPkg(Json::Value new_datapkg) {
         printf("AP: Game Cache updated for %s\n", game.c_str());
     }
     WriteFileJSON(datapkg_cache, datapkg_cache_path);
-    parseDataPkg();
 
     if (datapkg_outdated_games.empty()){
+        parseDataPkg();
         auth = true;
         ssl_success = auth && isSSL;
         refused = false;
